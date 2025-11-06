@@ -1,0 +1,35 @@
+# ============================================
+# DOCKERFILE PARA SEEDER DE AUTH SERVICE
+# ============================================
+FROM golang:1.23-alpine AS builder
+
+# Instalar dependencias
+RUN apk add --no-cache git
+
+WORKDIR /app
+
+# Copiar archivos de dependencias
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Copiar código fuente
+COPY . .
+
+# Compilar el seeder
+WORKDIR /app/cmd/seed
+RUN CGO_ENABLED=0 GOOS=linux go build -o seeder .
+
+# ============================================
+# STAGE FINAL
+# ============================================
+FROM alpine:latest
+
+RUN apk --no-cache add ca-certificates
+
+WORKDIR /app
+
+# Copiar el binario del seeder
+COPY --from=builder /app/cmd/seed/seeder .
+
+# Ejecutar el seeder
+CMD ["./seeder"]

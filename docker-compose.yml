@@ -1,59 +1,192 @@
 version: '3.8'
 
 services:
-  # PostgreSQL Database
-  postgres:
+  # ============================================
+  # BASES DE DATOS (3 PostgreSQL)
+  # ============================================
+  
+  postgres-auth:
     image: postgres:15-alpine
-    container_name: andrei-db
+    container_name: postgres-auth
     restart: always
     environment:
-      POSTGRES_DB: andrei_db
+      POSTGRES_DB: auth_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres123
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_auth_data:/var/lib/postgresql/data
+    networks:
+      - andrei-microservices-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d auth_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres-content:
+    image: postgres:15-alpine
+    container_name: postgres-content
+    restart: always
+    environment:
+      POSTGRES_DB: content_db
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres123
     ports:
       - "5433:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_content_data:/var/lib/postgresql/data
     networks:
-      - andrei-network
+      - andrei-microservices-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d content_db"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  # Go Backend API
-  backend:
-    build: 
-      context: .
+  postgres-monitoring:
+    image: postgres:15-alpine
+    container_name: postgres-monitoring
+    restart: always
+    environment:
+      POSTGRES_DB: monitoring_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres123
+    ports:
+      - "5434:5432"
+    volumes:
+      - postgres_monitoring_data:/var/lib/postgresql/data
+    networks:
+      - andrei-microservices-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d monitoring_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================
+  # API GATEWAY
+  # ============================================
+  
+  api-gateway:
+    build:
+      context: ./api-gateway
       dockerfile: Dockerfile
-    container_name: andrei-backend
+    container_name: api-gateway
     restart: always
     ports:
-      - "8086:8086"
+      - "8080:8080"
     environment:
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_USER: postgres
-      DB_PASSWORD: postgres123
-      DB_NAME: andrei_db
-      DB_SSLMODE: disable
+      PORT: 8080
       JWT_SECRET: your-super-secret-jwt-key-here
-      PORT: 8086
+      AUTH_SERVICE_URL: http://auth-service:8081
+      CONTENT_SERVICE_URL: http://content-service:8082
+      MONITORING_SERVICE_URL: http://monitoring-service:8083
     depends_on:
-      postgres:
-        condition: service_healthy
+      - auth-service
+      - content-service
+      - monitoring-service
     networks:
-      - andrei-network
-    volumes:
-      - ./.env:/app/.env:ro
+      - andrei-microservices-network
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8086/api/v1/resistance"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/api/v1/health"]
       interval: 30s
       timeout: 10s
       retries: 3
 
-  # Frontend (Nginx serving static HTML)
+  # ============================================
+  # MICROSERVICIOS
+  # ============================================
+  
+  auth-service:
+    build:
+      context: ./auth-service
+      dockerfile: Dockerfile
+    container_name: auth-service
+    restart: always
+    ports:
+      - "8081:8081"
+    environment:
+      DB_HOST: postgres-auth
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: postgres123
+      DB_NAME: auth_db
+      DB_SSLMODE: disable
+      JWT_SECRET: your-super-secret-jwt-key-here
+      PORT: 8081
+    depends_on:
+      postgres-auth:
+        condition: service_healthy
+    networks:
+      - andrei-microservices-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8081/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  content-service:
+    build:
+      context: ./content-service
+      dockerfile: Dockerfile
+    container_name: content-service
+    restart: always
+    ports:
+      - "8082:8082"
+    environment:
+      DB_HOST: postgres-content
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: postgres123
+      DB_NAME: content_db
+      DB_SSLMODE: disable
+      PORT: 8082
+      AUTH_SERVICE_URL: http://auth-service:8081
+    depends_on:
+      postgres-content:
+        condition: service_healthy
+    networks:
+      - andrei-microservices-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8082/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  monitoring-service:
+    build:
+      context: ./monitoring-service
+      dockerfile: Dockerfile
+    container_name: monitoring-service
+    restart: always
+    ports:
+      - "8083:8083"
+    environment:
+      DB_HOST: postgres-monitoring
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: postgres123
+      DB_NAME: monitoring_db
+      DB_SSLMODE: disable
+      PORT: 8083
+      AUTH_SERVICE_URL: http://auth-service:8081
+    depends_on:
+      postgres-monitoring:
+        condition: service_healthy
+    networks:
+      - andrei-microservices-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8083/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ============================================
+  # FRONTEND
+  # ============================================
+  
   frontend:
     build:
       context: ./frontend-simple
@@ -63,35 +196,91 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - backend
+      - api-gateway
     networks:
-      - andrei-network
+      - andrei-microservices-network
 
-  # Seeder service (runs once to populate initial data)
-  seeder:
-    build: 
-      context: .
-      dockerfile: cmd/seed/Dockerfile
-    container_name: andrei-seeder
+  # ============================================
+  # SEEDERS (se ejecutan una vez y se detienen)
+  # ============================================
+  
+  seeder-auth:
+    build:
+      context: ./auth-service
+      dockerfile: Dockerfile.seed
+    container_name: seeder-auth
     restart: "no"
     environment:
-      DB_HOST: postgres
+      DB_HOST: postgres-auth
       DB_PORT: 5432
       DB_USER: postgres
       DB_PASSWORD: postgres123
-      DB_NAME: andrei_db
+      DB_NAME: auth_db
       DB_SSLMODE: disable
     depends_on:
-      postgres:
+      postgres-auth:
         condition: service_healthy
     networks:
-      - andrei-network
-    volumes:
-      - ./.env:/app/.env:ro
+      - andrei-microservices-network
+
+  seeder-content:
+    build:
+      context: ./content-service
+      dockerfile: Dockerfile.seed
+    container_name: seeder-content
+    restart: "no"
+    environment:
+      DB_HOST: postgres-content
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: postgres123
+      DB_NAME: content_db
+      DB_SSLMODE: disable
+    depends_on:
+      postgres-content:
+        condition: service_healthy
+      seeder-auth:
+        condition: service_completed_successfully
+    networks:
+      - andrei-microservices-network
+
+  seeder-monitoring:
+    build:
+      context: ./monitoring-service
+      dockerfile: Dockerfile.seed
+    container_name: seeder-monitoring
+    restart: "no"
+    environment:
+      DB_HOST: postgres-monitoring
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: postgres123
+      DB_NAME: monitoring_db
+      DB_SSLMODE: disable
+    depends_on:
+      postgres-monitoring:
+        condition: service_healthy
+      seeder-auth:
+        condition: service_completed_successfully
+    networks:
+      - andrei-microservices-network
+
+# ============================================
+# VOLUMES (persistencia de datos)
+# ============================================
 
 volumes:
-  postgres_data:
+  postgres_auth_data:
+    driver: local
+  postgres_content_data:
+    driver: local
+  postgres_monitoring_data:
+    driver: local
+
+# ============================================
+# NETWORKS (red compartida)
+# ============================================
 
 networks:
-  andrei-network:
+  andrei-microservices-network:
     driver: bridge
